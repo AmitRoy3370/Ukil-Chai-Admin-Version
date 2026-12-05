@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-
+import 'ChatRelatedPages/chat_list_screen.dart';
 import 'AdvocatePages/AdvocateFilterPage.dart';
 import 'AdvocatePages/AdvocateHomePage.dart';
 import 'ChatRelatedPages/AllUserChatListScreen.dart';
@@ -128,10 +128,10 @@ class _MyHomePageState extends State<MyHomePage> {
       HomePage(key: UniqueKey()),
       PostFeedPage(key: UniqueKey()),
       AdvocateFilterPage(key: UniqueKey()),
-      AllUserChatListScreen(
+      ChatListScreen(
         key: UniqueKey(),
-        currentUserId: _userId,
-        currentUserName: _userName,
+        currentUserId: _userId ?? '',
+        currentUserName: _userName ?? '',
       ),
       LogIn(key: UniqueKey()),
     ];
