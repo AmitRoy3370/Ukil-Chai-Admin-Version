@@ -7,18 +7,15 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'ChatRelatedPages/chat_list_screen.dart';
 import 'AdvocatePages/AdvocateFilterPage.dart';
-import 'AdvocatePages/AdvocateHomePage.dart';
-import 'ChatRelatedPages/AllUserChatListScreen.dart';
-import 'ChatRelatedPages/user_active_service.dart';
-import 'GroupChat/GroupChatListScreen.dart';           // ✅ NEW
 import 'HomePage.dart';
 import 'LifeCycles/LifecycleManager.dart';
 import 'LogInPage/LogIn.dart';
 import 'NotificationPages/notification_page.dart';
-import 'NotificationPages/notification_socket_service.dart';
+import 'NotificationPages/notification_service.dart'; // <-- ONLY THIS IS NEEDED
+import 'package:provider/provider.dart';
 import 'PostRelatedPages/post_feed_page.dart';
-import 'ProfilePage/ProfileAvatar.dart';               // ✅ keep
-import 'ProfilePage/ProfileImageWidget.dart';          // ✅ keep
+import 'ProfilePage/ProfileAvatar.dart';               
+import 'ProfilePage/ProfileImageWidget.dart';          
 import 'ProfilePage/ProfileMenuPage.dart';
 import 'Utils/BaseURL.dart' as BASE_URL;
 import 'TermsAndPrivacyScreen.dart';
@@ -26,16 +23,26 @@ import 'AboutUkilScreen.dart';
 import 'PageTransition.dart';
 import 'splash_screen.dart';
 import 'welcome_popup.dart';
+import '../LiveLocations/live_location_provider.dart';
 
 // ── Director / Shareholder / Company pages ──
 import 'DirectorsPages/director_list_page.dart';
 import 'ShareholderPages/shareholder_list_page.dart';
 import 'CompanyPages/company_registration_screen.dart';
 import 'CompanyPages/my_company_page.dart';
+import 'GroupChat/GroupChatListScreen.dart';
+
+final GlobalKey<_MyHomePageState> homePageKey = GlobalKey<_MyHomePageState>();
 
 void main() {
   runApp(
-    LifecycleManager(child: MyApp()),
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => NotificationService()),
+        ChangeNotifierProvider(create: (_) => LiveLocationProvider()),
+      ],
+      child: LifecycleManager(child: MyApp()),
+    ),
   );
 }
 
@@ -83,16 +90,14 @@ class _MyHomePageState extends State<MyHomePage> {
   String? _userName;
   String? _directorId;
   String? _shareHolderId;
-  int unreadCount = 0;
   bool _isOnline = false;
-  final NotificationSocketService socketService = NotificationSocketService();
 
   // ✅ Welcome popup state
   bool _hasCheckedWelcomePopup = false;
   static const String _welcomeShownKey = 'welcome_popup_shown';
 
   // ============================================================
-  // Public — refresh user data (used by logout handlers, etc.)
+  // Public — refresh user data
   // ============================================================
   Future<void> refreshUserData() async {
     print("Refreshing admin user data...");
@@ -221,74 +226,6 @@ class _MyHomePageState extends State<MyHomePage> {
     );
   }
 
-  void setUserActive(bool active) async {
-    try {
-      SharedPreferences prefs = await SharedPreferences.getInstance();
-      String? token = prefs.getString('jwt_token');
-      String? userId = prefs.getString('userId');
-      if (userId != null) {
-        final response = await http.get(
-          Uri.parse("${BASE_URL.Urls().baseURL}user-active/user/$userId"),
-          headers: {
-            'content-type': 'application/json',
-            'Authorization': 'Bearer $token',
-          },
-        );
-
-        if (response.statusCode == 200) {
-          final body = jsonDecode(response.body);
-          await UserActiveService.updateUserActive(
-            body["id"],
-            userId,
-            active,
-            token,
-          );
-        } else {
-          await UserActiveService.addUserActive(userId, active, token);
-        }
-      }
-    } catch (e) {
-      print(e);
-    }
-  }
-
-  // ============================================================
-  // Notification socket
-  // ============================================================
-  Future<void> initNotificationSocket() async {
-    final prefs = await SharedPreferences.getInstance();
-    String? id = prefs.getString('userId');
-
-    if (id != null && id.isNotEmpty) {
-      socketService.connect(id, (data) {
-        showNotificationSnack(data["message"]);
-      });
-
-      String? token = prefs.getString('jwt_token');
-
-      final response = await http.get(
-        Uri.parse("${BASE_URL.Urls().baseURL}notifications/unread/$id"),
-        headers: {
-          'content-type': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-      );
-
-      if (response.statusCode == 200 && mounted) {
-        setState(() {
-          unreadCount = jsonDecode(response.body).length;
-        });
-      }
-    }
-  }
-
-  void showNotificationSnack(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), backgroundColor: Colors.green),
-    );
-  }
-
   // ============================================================
   // Init
   // ============================================================
@@ -312,17 +249,13 @@ class _MyHomePageState extends State<MyHomePage> {
   Future<void> _initializeData() async {
     final splashStart = DateTime.now();
 
+    // 👇 We no longer wait for initNotificationSocket() here. 
+    // The NotificationService Provider handles itself automatically.
     await Future.wait([
       _loadUserData().timeout(
         const Duration(seconds: 10),
         onTimeout: () {
           if (kDebugMode) print('⚠️ _loadUserData timeout');
-        },
-      ),
-      initNotificationSocket().timeout(
-        const Duration(seconds: 10),
-        onTimeout: () {
-          if (kDebugMode) print('⚠️ initNotificationSocket timeout');
         },
       ),
     ]);
@@ -517,228 +450,171 @@ class _MyHomePageState extends State<MyHomePage> {
   // ============================================================
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      key: _scaffoldKey,
-      backgroundColor: Colors.grey.shade100,
-      appBar: AppBar(
-        title: Text(
-          "উকিল Admin",
-          style: GoogleFonts.poppins(
-            fontSize: 22,
-            fontWeight: FontWeight.bold,
-            color: Colors.white,
-          ),
-        ),
-        centerTitle: true,
-        backgroundColor: const Color(0xFF1A237E),
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.menu, color: Colors.white),
-          onPressed: () {
-            _scaffoldKey.currentState?.openDrawer();
-          },
-        ),
-        flexibleSpace: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                Color(0xFF1A237E),
-                Color(0xFF283593),
-                Color(0xFF3949AB),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          // Notification bell with badge
-          Stack(
-            children: [
-              IconButton(
-                icon: const Icon(Icons.notifications, color: Colors.white),
-                onPressed: () {
-                  setState(() {
-                    unreadCount = 0;
-                  });
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (_) => const NotificationPage()),
-                  );
-                },
+    // 👇 Wrap the Scaffold with Consumer<NotificationService> to listen to the badge count
+    return Consumer<NotificationService>(
+      builder: (context, notificationService, child) {
+        return Scaffold(
+          key: _scaffoldKey,
+          backgroundColor: Colors.grey.shade100,
+          appBar: AppBar(
+            title: Text(
+              "উকিল Admin",
+              style: GoogleFonts.poppins(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+                color: Colors.white,
               ),
-              if (unreadCount > 0)
-                Positioned(
-                  right: 8,
-                  top: 8,
-                  child: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: Colors.red,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    constraints: const BoxConstraints(
-                      minWidth: 18,
-                      minHeight: 18,
-                    ),
-                    child: Text(
-                      unreadCount > 9 ? '9+' : unreadCount.toString(),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
+            ),
+            centerTitle: true,
+            backgroundColor: const Color(0xFF1A237E),
+            elevation: 0,
+            leading: IconButton(
+              icon: const Icon(Icons.menu, color: Colors.white),
+              onPressed: () {
+                _scaffoldKey.currentState?.openDrawer();
+              },
+            ),
+            flexibleSpace: Container(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color(0xFF1A237E),
+                    Color(0xFF283593),
+                    Color(0xFF3949AB),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              // Notification bell with badge
+              Stack(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.notifications, color: Colors.white),
+                    onPressed: () {
+                      // No need to setState here manually. The Provider handles it.
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => const NotificationPage()),
+                      );
+                    },
+                  ),
+                  // 👇 USE notificationService.unreadCount
+                  if (notificationService.unreadCount > 0)
+                    Positioned(
+                      right: 8,
+                      top: 8,
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          color: Colors.red,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        constraints: const BoxConstraints(
+                          minWidth: 18,
+                          minHeight: 18,
+                        ),
+                        child: Text(
+                          notificationService.unreadCount > 9 
+                              ? '9+' 
+                              : notificationService.unreadCount.toString(),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
                       ),
-                      textAlign: TextAlign.center,
+                    ),
+                ],
+              ),
+              // Profile avatar (only when logged in)
+              if (_userId != null)
+                Padding(
+                  padding: const EdgeInsets.only(right: 12, left: 4),
+                  child: GestureDetector(
+                    onTap: () async {
+                      final result = await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => const ProfileMenuPage()),
+                      );
+                      if (result == true) {
+                        await refreshUserData();
+                      }
+                    },
+                    child: ProfileImageWidget(
+                      key: ValueKey(_userId),
                     ),
                   ),
                 ),
             ],
           ),
-          // Profile avatar (only when logged in)
-          if (_userId != null)
-            Padding(
-              padding: const EdgeInsets.only(right: 12, left: 4),
-              child: GestureDetector(
-                onTap: () async {
-                  final result = await Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                        builder: (_) => const ProfileMenuPage()),
-                  );
-                  if (result == true) {
-                    await refreshUserData();
-                  }
-                },
-                child: ProfileImageWidget(
-                  key: ValueKey(_userId),
-                ),
-              ),
-            ),
-        ],
-      ),
 
-      // ============================================================
-      // DRAWER
-      // ============================================================
-      drawer: Drawer(
-        width: 280,
-        child: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Color(0xFF1A237E),
-                Color(0xFF283593),
-                Color(0xFF3949AB),
-              ],
-            ),
-          ),
-          child: Column(
-            children: [
-              _buildModernDrawerHeader(),
-              Expanded(
-                child: ListView(
-                  padding: EdgeInsets.zero,
-                  children: [
-                    // ── MAIN TABS ──
-                    _buildModernDrawerItem(
-                      icon: Icons.home,
-                      title: "Home",
-                      index: 0,
-                    ),
-                    _buildModernDrawerItem(
-                      icon: Icons.article,
-                      title: "Posts",
-                      index: 1,
-                    ),
-                    _buildModernDrawerItem(
-                      icon: Icons.person,
-                      title: "Advocates",
-                      index: 2,
-                    ),
-                    _buildModernDrawerItem(
-                      icon: Icons.chat,
-                      title: "Chats",
-                      index: 3,
-                    ),
-
-                    // ✅ NEW — Group Chats
-                    _buildModernDrawerItem(
-                      icon: Icons.groups,
-                      title: "Group Chats",
-                      index: 15,
-                    ),
-
-                    const Divider(
-                        color: Colors.white38, height: 20, thickness: 1),
-
-                    // ── LIST VIEWS ──
-                    _buildModernDrawerItem(
-                      icon: Icons.people,
-                      title: "All Directors",
-                      index: 7,
-                    ),
-                    _buildModernDrawerItem(
-                      icon: Icons.people_outline,
-                      title: "All Shareholders",
-                      index: 8,
-                    ),
-
-                    const Divider(
-                        color: Colors.white38, height: 20, thickness: 1),
-
-                    // ── COMPANY SECTION ──
-                    _buildModernDrawerItem(
-                      icon: Icons.business,
-                      title: "Company Registration",
-                      index: 13,
-                    ),
-                    _buildModernDrawerItem(
-                      icon: Icons.business_center,
-                      title: "My Companies",
-                      index: 14,
-                    ),
-
-                    const Divider(
-                        color: Colors.white38, height: 20, thickness: 1),
-
-                    // ── ABOUT & TERMS ──
-                    _buildModernDrawerItem(
-                      icon: Icons.info_outline,
-                      title: "About Ukil",
-                      index: 11,
-                    ),
-                    _buildModernDrawerItem(
-                      icon: Icons.description,
-                      title: "Terms & Privacy",
-                      index: 12,
-                    ),
-
-                    const Divider(
-                        color: Colors.white38, height: 20, thickness: 1),
-
-                    // ── PROFILE / LOGIN ──
-                    _buildModernDrawerItem(
-                      icon: _userId != null ? Icons.person : Icons.login,
-                      title: _userId != null ? "Profile" : "Login",
-                      index: 4,
-                    ),
+          // ============================================================
+          // DRAWER
+          // ============================================================
+          drawer: Drawer(
+            width: 280,
+            child: Container(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color(0xFF1A237E),
+                    Color(0xFF283593),
+                    Color(0xFF3949AB),
                   ],
                 ),
               ),
-              _buildModernFooter(),
-            ],
+              child: Column(
+                children: [
+                  _buildModernDrawerHeader(),
+                  Expanded(
+                    child: ListView(
+                      padding: EdgeInsets.zero,
+                      children: [
+                        _buildModernDrawerItem(icon: Icons.home, title: "Home", index: 0),
+                        _buildModernDrawerItem(icon: Icons.article, title: "Posts", index: 1),
+                        _buildModernDrawerItem(icon: Icons.person, title: "Advocates", index: 2),
+                        _buildModernDrawerItem(icon: Icons.chat, title: "Chats", index: 3),
+                        _buildModernDrawerItem(icon: Icons.groups, title: "Group Chats", index: 15),
+                        const Divider(color: Colors.white38, height: 20, thickness: 1),
+                        _buildModernDrawerItem(icon: Icons.people, title: "All Directors", index: 7),
+                        _buildModernDrawerItem(icon: Icons.people_outline, title: "All Shareholders", index: 8),
+                        const Divider(color: Colors.white38, height: 20, thickness: 1),
+                        _buildModernDrawerItem(icon: Icons.business, title: "Company Registration", index: 13),
+                        _buildModernDrawerItem(icon: Icons.business_center, title: "My Companies", index: 14),
+                        const Divider(color: Colors.white38, height: 20, thickness: 1),
+                        _buildModernDrawerItem(icon: Icons.info_outline, title: "About Ukil", index: 11),
+                        _buildModernDrawerItem(icon: Icons.description, title: "Terms & Privacy", index: 12),
+                        const Divider(color: Colors.white38, height: 20, thickness: 1),
+                        _buildModernDrawerItem(
+                          icon: _userId != null ? Icons.person : Icons.login,
+                          title: _userId != null ? "Profile" : "Login",
+                          index: 4,
+                        ),
+                      ],
+                    ),
+                  ),
+                  _buildModernFooter(),
+                ],
+              ),
+            ),
           ),
-        ),
-      ),
 
-      body: isLoading
-          ? const SplashScreen()
-          : (bottomPages.isNotEmpty && _selectedIndex < bottomPages.length)
-              ? bottomPages[_selectedIndex]
-              : const SplashScreen(),
+          body: isLoading
+              ? const SplashScreen()
+              : (bottomPages.isNotEmpty && _selectedIndex < bottomPages.length)
+                  ? bottomPages[_selectedIndex]
+                  : const SplashScreen(),
+        );
+      },
     );
   }
 
@@ -814,8 +690,6 @@ class _MyHomePageState extends State<MyHomePage> {
     required String title,
     required int index,
   }) {
-    // ✅ "Special page" indices — never highlight as a tab
-    //    (now also includes Group Chats index 15)
     final isSpecialPage = (index == 7 ||
         index == 8 ||
         index == 11 ||
@@ -944,7 +818,7 @@ class _MyHomePageState extends State<MyHomePage> {
       return;
     }
 
-    // ✅ NEW — Group Chats
+    // ✅ Group Chats
     if (newIndex == 15) {
       Navigator.pop(context);
       await _openGroupChats();
